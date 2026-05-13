@@ -1,0 +1,53 @@
+version: "3.9"
+
+services:
+  chroma:
+    image: chromadb/chroma:latest
+    volumes:
+      - chroma_data:/chroma/chroma
+    ports:
+      - "8001:8000"
+    environment:
+      - IS_PERSISTENT=TRUE
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./output:/app/output
+      - chroma_data:/app/chroma_db
+    environment:
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_API_BASE=${LLM_API_BASE:-}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+    command: ["python3", "api.py", "--port", "8000"]
+    depends_on:
+      - chroma
+    restart: unless-stopped
+
+  web-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "7860:7860"
+    volumes:
+      - ./output:/app/output
+      - chroma_data:/app/chroma_db
+      - huggingface_cache:/root/.cache/huggingface
+    environment:
+      - LLM_API_KEY=${LLM_API_KEY:-}
+    command: ["python3", "web_ui.py", "--port", "7860"]
+    ports:
+      - "7860:7860"
+    depends_on:
+      - chroma
+    restart: unless-stopped
+
+volumes:
+  chroma_data:
+  huggingface_cache:

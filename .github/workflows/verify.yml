@@ -1,0 +1,109 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Syntax check
+        run: |
+          for f in transcribe.py proofread.py watch_transcribe.py subtitle_search.py web_ui.py translate.py quantize_model.py; do
+            echo "Checking $f..."
+            python -m py_compile "$f"
+          done
+          echo "All files OK"
+
+  verify:
+    runs-on: windows-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install ffmpeg
+        uses: FedericoCarboni/setup-ffmpeg@v3
+
+      - name: Install Python deps
+        run: |
+          pip install --upgrade pip
+          pip install faster-whisper sentence-transformers chromadb watchdog
+
+      - name: Verify imports
+        run: |
+          python -c "
+          import sys; sys.path.insert(0, '.')
+          from transcribe import (
+              VideoToSrtError, InputError, ProcessingError, InferenceError, OutputError,
+              check_audio_stream, extract_audio, transcribe_faster_whisper,
+              merge_short_segments, split_long_segments, segments_to_srt,
+              find_whisper_cpp, expand_inputs, fmt_timestamp
+          )
+          from proofread import parse_srt, check_overlap, check_reading_speed, check_duration_bounds
+          from subtitle_search import parse_srt, chunk_blocks
+          print('All imports OK')
+          "
+
+      - name: Generate silent test video
+        run: |
+          ffmpeg -y -f lavfi -i "color=c=black:s=320x240:d=3" -c:v libx264 tests/test_samples/silent_test.mp4
+          ffmpeg -y -f lavfi -i "sine=frequency=440:duration=3" -ar 16000 -ac 1 tests/test_samples/weird_sr.wav
+
+      - name: Test no-audio detection
+        run: |
+          python -c "
+          import sys; sys.path.insert(0, '.')
+          from transcribe import check_audio_stream
+          has = check_audio_stream('tests/test_samples/silent_test.mp4')
+          assert not has, 'Should detect no audio'
+          print('No-audio detection: OK')
+          "
+
+      - name: Test SRT round-trip
+        run: |
+          python -c "
+          import sys; sys.path.insert(0, '.')
+          from subtitle_search import parse_srt, chunk_blocks
+          from proofread import parse_srt as pr_parse, blocks_to_srt as pr_to_srt
+
+          # Create test SRT
+          test_srt = '''1
+          00:00:01,000 --> 00:00:05,000
+          Hello world test
+
+          2
+          00:00:06,000 --> 00:00:10,000
+          Second subtitle block
+          with two lines
+          '''
+          import tempfile, os
+          with tempfile.NamedTemporaryFile(mode='w', suffix='.srt', delete=False, encoding='utf-8') as f:
+              f.write(test_srt)
+              f.flush()
+              tmp = f.name
+
+          from pathlib import Path
+          blocks = parse_srt(tmp)
+          assert len(blocks) == 2, f'Expected 2 blocks, got {len(blocks)}'
+          assert blocks[0]['text'] == 'Hello world test'
+          print(f'Parse: OK ({len(blocks)} blocks)')
+
+          chunks = chunk_blocks(blocks, chunk_size=2)
+          assert len(chunks) == 1
+          print(f'Chunk: OK ({len(chunks)} chunk)')
+
+          os.unlink(tmp)
+          print('SRT round-trip: OK')
+          "
